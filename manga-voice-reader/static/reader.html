@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Manga Voice Reader</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    font-family: system-ui, sans-serif; background: #14151a; color: #e8e8ea;
+    min-height: 100vh; display: flex; flex-direction: column; align-items: center;
+    padding: 1rem; gap: 1rem;
+  }
+  h1 { font-size: 1.1rem; font-weight: 600; letter-spacing: .02em; }
+  #upload-card {
+    background: #1e2028; border: 1px solid #30323c; border-radius: 12px;
+    padding: 1.5rem; display: flex; flex-direction: column; gap: .75rem; max-width: 26rem;
+  }
+  #stage { display: none; flex-direction: column; align-items: center; gap: .75rem; width: 100%; max-width: 900px; }
+  #panel-img {
+    max-width: 100%; max-height: 70vh; border-radius: 8px;
+    background: #fff; box-shadow: 0 4px 24px rgba(0,0,0,.5);
+  }
+  #caption {
+    min-height: 2.5rem; max-width: 60ch; text-align: center; color: #b8bac2;
+    font-size: .95rem; line-height: 1.4;
+  }
+  #controls { display: flex; align-items: center; gap: .6rem; }
+  button {
+    background: #2c2f3a; color: #e8e8ea; border: 1px solid #3a3d4a; border-radius: 8px;
+    padding: .5rem .9rem; font-size: 1rem; cursor: pointer;
+  }
+  button:hover { background: #383c4a; }
+  button:disabled { opacity: .4; cursor: default; }
+  #progress { font-variant-numeric: tabular-nums; color: #9a9ca6; font-size: .9rem; }
+  #status { color: #9a9ca6; font-size: .9rem; min-height: 1.2rem; }
+  select, input[type=file] { color: #e8e8ea; background: #2c2f3a; border: 1px solid #3a3d4a; border-radius: 6px; padding: .4rem; }
+</style>
+</head>
+<body>
+<h1>Manga Voice Reader</h1>
+
+<div id="upload-card">
+  <label>Manga PDF <input type="file" id="pdf-input" accept="application/pdf"></label>
+  <label>Reading direction
+    <select id="direction">
+      <option value="rtl" selected>Right-to-left (manga)</option>
+      <option value="ltr">Left-to-right (comics)</option>
+    </select>
+  </label>
+  <button id="upload-btn">Upload &amp; process</button>
+  <div id="status">Pick a PDF to begin.</div>
+</div>
+
+<div id="stage">
+  <img id="panel-img" alt="Current panel">
+  <div id="caption"></div>
+  <div id="controls">
+    <button id="prev-btn" title="Previous panel">⏮</button>
+    <button id="play-btn" title="Play / pause">▶</button>
+    <button id="next-btn" title="Next panel">⏭</button>
+    <span id="progress"></span>
+  </div>
+  <audio id="audio"></audio>
+</div>
+
+<script>
+"use strict";
+// Timing rules mirror app/playback/scheduler.py (LLD 10).
+const POST_AUDIO_PAUSE_MS = 1000;
+const NO_TEXT_HOLD_MS = 3000;
+const PREFETCH_AHEAD = 10;           // mirrors the server-side window (LLD 07)
+
+const el = id => document.getElementById(id);
+const statusEl = el("status"), stage = el("stage"), img = el("panel-img"),
+      caption = el("caption"), audio = el("audio"), progress = el("progress"),
+      playBtn = el("play-btn");
+
+let doc = null;        // manifest from the server
+let i = 0;             // cursor (client holds reading position, LLD 11 §2)
+let state = "idle";    // idle | playing | paused | finished
+let timer = null;
+
+el("upload-btn").onclick = async () => {
+  const file = el("pdf-input").files[0];
+  if (!file) { statusEl.textContent = "Choose a PDF first."; return; }
+  statusEl.textContent = "Processing… (panel detection, text, narration — this can take a while)";
+  const form = new FormData();
+  form.append("file", file);
+  form.append("reading_direction", el("direction").value);
+  try {
+    const up = await fetch("/api/documents", { method: "POST", body: form });
+    if (!up.ok) throw new Error((await up.json()).detail || up.statusText);
+    const { doc_id } = await up.json();
+    const res = await fetch(`/api/documents/${doc_id}`);
+    doc = await res.json();
+    statusEl.textContent = `Ready: ${doc.panel_count} panels across ${doc.page_count} pages.`;
+    stage.style.display = "flex";
+    i = 0; setState("paused"); show(i);
+  } catch (err) {
+    statusEl.textContent = `Upload failed: ${err.message}`;
+  }
+};
+
+function setState(s) {
+  state = s;
+  playBtn.textContent = s === "playing" ? "⏸" : (s === "finished" ? "↺" : "▶");
+}
+
+function cancelPending() {
+  if (timer) { clearTimeout(timer); timer = null; }
+  audio.onended = audio.onerror = null;
+  audio.pause();
+}
+
+function show(idx) {
+  const p = doc.panels[idx];
+  img.src = p.image_url;
+  caption.textContent = p.text || "";
+  progress.textContent = `${idx + 1} / ${doc.panel_count}`;
+  prefetch(idx);
+}
+
+// Browser cache acts as the client's sliding window (LLD 11 §5).
+function prefetch(idx) {
+  for (let k = idx + 1; k <= Math.min(idx + PREFETCH_AHEAD, doc.panel_count - 1); k++)
+    new Image().src = doc.panels[k].image_url;
+  const next = doc.panels[idx + 1];
+  if (next && next.has_audio) { const a = new Audio(); a.preload = "auto"; a.src = next.audio_url; }
+}
+
+// One playback step: show panel, narrate, advance per the timing rules.
+function step(idx) {
+  cancelPending();
+  show(idx);
+  const p = doc.panels[idx];
+  if (p.has_audio) {
+    audio.src = p.audio_url;
+    audio.onended = () => { timer = setTimeout(advance, POST_AUDIO_PAUSE_MS); };
+    // If audio can't play, fall back to the server-computed duration.
+    audio.onerror = () => { timer = setTimeout(advance, (p.duration || 3) * 1000); };
+    audio.play().catch(() => { timer = setTimeout(advance, (p.duration || 3) * 1000); });
+  } else {
+    timer = setTimeout(advance, NO_TEXT_HOLD_MS);
+  }
+}
+
+function advance() {
+  if (i >= doc.panel_count - 1) { cancelPending(); setState("finished"); return; }
+  i += 1;
+  if (state === "playing") step(i); else show(i);
+}
+
+playBtn.onclick = () => {
+  if (!doc) return;
+  if (state === "playing") { cancelPending(); setState("paused"); }
+  else if (state === "finished") { i = 0; setState("playing"); step(i); }
+  else { setState("playing"); step(i); }
+};
+
+// Manual navigation pauses auto-advance (LLD 11 §4).
+el("next-btn").onclick = () => {
+  if (!doc || i >= doc.panel_count - 1) return;
+  cancelPending(); setState("paused"); i += 1; show(i);
+};
+el("prev-btn").onclick = () => {
+  if (!doc || i <= 0) return;
+  cancelPending(); setState("paused"); i -= 1; show(i);
+};
+</script>
+</body>
+</html>

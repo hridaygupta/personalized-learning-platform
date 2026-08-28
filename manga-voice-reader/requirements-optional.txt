@@ -1,0 +1,3 @@
+# Optional upgrades (see docs/design/00-resources.md §3)
+gTTS>=2.5          # natural Google TTS voices (needs network)
+anthropic>=0.40    # Claude vision text reading (needs ANTHROPIC_API_KEY)

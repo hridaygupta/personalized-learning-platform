@@ -40,6 +40,7 @@ the level above it. Read them in order.
 | L3 | [`docs/design/10-lld-scheduler-player.md`](docs/design/10-lld-scheduler-player.md) | LLD: timing scheduler + player loop |
 | L3 | [`docs/design/11-lld-api-frontend.md`](docs/design/11-lld-api-frontend.md) | LLD: REST API + browser reader |
 | L3 | [`docs/design/12-testing-plan.md`](docs/design/12-testing-plan.md) | Test strategy and fixtures |
+| L3 | [`docs/design/13-lld-ingest-pipeline.md`](docs/design/13-lld-ingest-pipeline.md) | LLD: ingest orchestrator (`ingest_pdf`) |
 
 ## How to implement from these docs (Cowork workflow)
 
